@@ -1,0 +1,86 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Krikbuzz Live</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f7f4;--fg:#10241a;--card:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1f17;--fg:#e8f3ec;--card:#163024}}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui}
+main{max-width:900px;margin:auto;padding:12px;display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))}
+section{background:var(--card);border-radius:8px;padding:12px;min-width:0}
+#board{grid-column:1/-1;border-bottom:6px solid #f2b705}
+#runs{font-size:3.5rem;font-weight:800;font-variant-numeric:tabular-nums}
+h1,h2{font-size:1rem;margin:0 0 8px}ul,ol{padding-left:20px;max-height:260px;overflow:auto}
+input,select,button{font:inherit;padding:8px;margin:2px;border-radius:6px;border:1px solid #789}
+button{background:#f2b705;color:#111;cursor:pointer}
+</style></head><body><main>
+<section id="board"><h1>Krikbuzz Live</h1><div aria-live="polite"><div id="team">Loading match…</div><div id="runs">–</div><div id="meta"></div></div><div id="net" role="status">Connecting…</div></section>
+<section><h2>Ball by ball</h2><ul id="feed"><li id="empty">Waiting for the first ball…</li></ul></section>
+<section><h2>Account</h2><form id="auth"><input name="name" placeholder="Name (sign up)" aria-label="Name"><input name="email" type="email" placeholder="Email" aria-label="Email" required><input name="password" type="password" placeholder="Password" aria-label="Password" minlength="6" required><button value="login">Log in</button><button value="signup">Sign up</button></form>
+<h2>Predict runs in an over</h2><form id="pred"><select name="over" aria-label="Over"></select><select name="bucket" aria-label="Runs"><option>0-5</option><option>6-10</option><option>11+</option></select><button>Predict</button></form>
+<p id="msg" role="alert"></p><h2>Leaderboard</h2><ol id="leaders"></ol></section>
+<section><h2>Fan chat</h2><ul id="chat" aria-live="polite"></ul><form id="say"><input name="text" aria-label="Chat message" maxlength="300" required><button>Send</button></form></section>
+<section><h2>Ask the match</h2><form id="ask"><input name="question" aria-label="Question" placeholder="Who is the top scorer?" required><button>Ask</button></form><p id="answer" aria-live="polite"></p></section>
+</main><script>
+const $ = id => document.getElementById(id), base = '/api/matches/demo/';
+let token = null, seq = 0, tries = 0, shown = '';
+try { token = localStorage.token; } catch {}
+async function api(path, body) {
+  const r = await fetch(path, body && { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token }, body: JSON.stringify(body) });
+  const j = await r.json(); if (!r.ok) throw Error(j.error); return j;
+}
+function item(list, text, top) {
+  const li = document.createElement('li'); li.textContent = text;
+  list[top ? 'prepend' : 'append'](li);
+  while (list.children.length > 60) list[top ? 'lastChild' : 'firstChild'].remove();
+  return li;
+}
+function score(s, over) {
+  if (!s) return;
+  $('team').textContent = s.team + (s.target ? ` (target ${s.target})` : '');
+  $('runs').textContent = `${s.runs}/${s.wickets}`;
+  $('meta').textContent = `Overs ${s.overs}, run rate ${s.runRate}`;
+  const key = `${s.game}:${s.innings}:${over}:${s.done}`;
+  if (key === shown) return; shown = key;
+  const sel = $('pred').over; sel.replaceChildren();
+  if (!s.done) for (let i = over + 1; i <= 20; i++) sel.add(new Option('Over ' + i, `${s.innings}:${i}`));
+  if (s.innings === 1) sel.add(new Option('2nd innings, over 1', '2:1'));
+  else if (s.done) sel.add(new Option('Next match, over 1', '1:1'));
+  board();
+}
+function connect() {
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?matchId=demo&since=${seq}`);
+  ws.onopen = () => { tries = 0; $('net').textContent = 'Live'; chatHistory(); };
+  ws.onclose = () => { $('net').textContent = 'Offline. Reconnecting…'; setTimeout(connect, Math.min(1000 * 2 ** tries++, 10000) + Math.random() * 500); };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'chat') item($('chat'), `${m.name}: ${m.text}`);
+    else if (m.type === 'commentary') { const li = $('b' + m.seq); if (li) li.textContent = li.dataset.p + m.text; }
+    else if (m.seq > seq) {
+      seq = m.seq; $('empty')?.remove();
+      const li = item($('feed'), '', true); li.id = 'b' + m.seq; li.dataset.p = `${m.over - 1}.${m.ball} `; li.textContent = li.dataset.p + m.commentary;
+      score(m.score, m.over);
+    }
+  };
+}
+async function chatHistory() { const { messages } = await api(base + 'chat'); $('chat').replaceChildren(); messages.forEach(m => item($('chat'), `${m.name}: ${m.text}`)); }
+async function board() {
+  const { leaderboard } = await api(base + 'leaderboard'); $('leaders').replaceChildren();
+  if (!leaderboard.length) item($('leaders'), 'No predictions yet. Make the first one.');
+  leaderboard.forEach(r => item($('leaders'), `${r.name}: ${r.points} points`));
+}
+function form(id, fn) {
+  $(id).onsubmit = async e => {
+    e.preventDefault(); $('msg').textContent = '';
+    try { await fn(Object.fromEntries(new FormData(e.target)), e); }
+    catch (err) { $('msg').textContent = err.message; $('msg').scrollIntoView({ block: 'nearest' }); }
+  };
+}
+form('auth', async (d, e) => {
+  const r = await api('/api/auth/' + (e.submitter?.value || 'login'), d); token = r.token;
+  try { localStorage.token = token; } catch {}
+  $('msg').textContent = 'Logged in as ' + r.user.name;
+});
+form('pred', async d => { const [innings, over] = d.over.split(':').map(Number); await api(base + 'predictions', { innings, over, bucket: d.bucket }); $('msg').textContent = 'Prediction saved'; board(); });
+form('say', async d => { await api(base + 'chat', d); $('say').reset(); });
+form('ask', async d => { $('answer').textContent = 'Checking…'; $('answer').textContent = (await api(base + 'ask', d)).answer; });
+api('/api/matches').then(r => { seq = Math.max(0, r.matches[0].seq - 30); }).finally(connect);
+board();
+</script></body></html>
