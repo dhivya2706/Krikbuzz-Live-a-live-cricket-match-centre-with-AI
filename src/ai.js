@@ -42,6 +42,13 @@ async function ask(q, s) {
   if (!s) return 'No balls have been bowled yet.';
   const player = Object.keys(s.bat).find(n => q.toLowerCase().includes(n.toLowerCase()));
   if (player) return /runs|scor|balls/i.test(q) ? `${player} has ${s.bat[player].runs} off ${s.bat[player].balls} balls this innings.` : no;
+  const most = /\b(who|most)\b.*\b(four|six)/i.exec(q);
+  if (most) {
+    const k = most[2].toLowerCase() === 'four' ? 'fours' : 'sixes';
+    const top = Math.max(...Object.values(s.bat).map(p => p[k]));
+    if (!top) return `No ${k} yet this innings.`;
+    return `Most ${k} this innings: ${Object.keys(s.bat).filter(n => s.bat[n][k] === top).join(', ')} with ${top}.`;
+  }
   let intent = guess(q);
   if (intent === 'unknown') {
     const x = await llm(`Classify the cricket question about the CURRENT innings. Reply with one of: ${INTENTS.join(', ')}. Use unknown if unsure.`, q);

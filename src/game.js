@@ -11,13 +11,13 @@ function apply(s, b) {
     s = { game: b.game, innings: b.innings, target: s && s.game === b.game ? s.runs + 1 : null, lastOver: 0,
       runs: 0, wickets: 0, legal: 0, overRuns: 0, crease: [0, 1], next: 2, bat: {}, bowl: {}, fours: 0, sixes: 0 };
   if (s.lastOver !== b.over) { s.overRuns = 0; s.lastOver = b.over; }
-  const p = s.bat[b.batter] ||= { runs: 0, balls: 0 };
+  const p = s.bat[b.batter] ||= { runs: 0, balls: 0, fours: 0, sixes: 0 };
   const w = s.bowl[b.bowler] ||= { runs: 0, wickets: 0 };
   const offBat = b.extra === 'wd' ? 0 : b.runs - (b.extra === 'nb' ? 1 : 0);
   p.runs += offBat; if (b.extra !== 'wd') p.balls++;
   s.runs += b.runs; s.overRuns += b.runs; w.runs += b.runs;
-  if (offBat === 4) s.fours++;
-  if (offBat === 6) s.sixes++;
+  if (offBat === 4) { s.fours++; p.fours++; }
+  if (offBat === 6) { s.sixes++; p.sixes++; }
   if (!b.extra) s.legal++;
   if (offBat % 2) s.crease.reverse();
   if (b.wicket) { s.wickets++; w.wickets++; s.crease[0] = s.next++; }
@@ -43,8 +43,13 @@ function nextBall(s, rand = Math.random) {
   return b;
 }
 
-const summary = s => s && ({ game: s.game, innings: s.innings, team: TEAMS[s.innings - 1][0],
+// Only one over is open for predictions: the next one.
+const nextOver = s => !s ? { game: 1, innings: 1, over: 1 }
+  : !s.done && s.lastOver < 20 ? { game: s.game, innings: s.innings, over: s.lastOver + 1 }
+  : s.innings === 1 ? { game: s.game, innings: 2, over: 1 } : { game: s.game + 1, innings: 1, over: 1 };
+
+const summary = s => s && ({ next: nextOver(s), game: s.game, innings: s.innings, team: TEAMS[s.innings - 1][0],
   runs: s.runs, wickets: s.wickets, overs: `${Math.floor(s.legal / 6)}.${s.legal % 6}`,
   runRate: s.legal ? +(s.runs * 6 / s.legal).toFixed(2) : 0, target: s.target, done: s.done });
 
-module.exports = { TEAMS, BUCKETS, bucketOf, points, apply, nextBall, summary };
+module.exports = { TEAMS, BUCKETS, bucketOf, points, apply, nextBall, nextOver, summary };

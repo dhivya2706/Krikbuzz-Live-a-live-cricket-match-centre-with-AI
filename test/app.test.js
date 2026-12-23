@@ -9,7 +9,7 @@ test('wide is not a legal ball; scoring works', () => {
 });
 
 test('API contract', async t => {
-  const env = { ...process.env, PORT: '3999', LLM_API_KEY: '', DB_FILE: path.join(os.tmpdir(), `kb-${Date.now()}.jsonl`) };
+  const env = { ...process.env, PORT: '3999', LLM_API_KEY: '', DATABASE_URL: '', DB_FILE: path.join(os.tmpdir(), `kb-${Date.now()}.jsonl`) };
   const p = spawn(process.execPath, ['server.js'], { cwd: path.join(__dirname, '..'), env });
   t.after(() => p.kill());
   await new Promise(r => p.stdout.once('data', r));
@@ -17,7 +17,10 @@ test('API contract', async t => {
   assert.deepEqual(await (await call('/api/health')).json(), { status: 'ok' });
   const { token } = await (await call('/api/auth/signup', { email: 'a@b.co', password: 'secret1', name: 'A' })).json();
   assert.equal((await call('/api/matches/demo/simulate', {}, token)).status, 403);
-  const pred = { innings: 1, over: 5, bucket: '6-10' };
+  const { matches } = await (await call('/api/matches')).json();
+  const { innings, over } = matches[0].score?.next || { innings: 1, over: 1 };
+  const pred = { innings, over, bucket: '6-10' };
+  assert.equal((await call('/api/matches/demo/predictions', { ...pred, over: over + 1 }, token)).status, 409);
   assert.equal((await call('/api/matches/demo/predictions', pred, token)).status, 200);
   assert.equal((await call('/api/matches/demo/predictions', pred, token)).status, 409);
   assert.equal((await call('/api/matches/demo/chat', { text: 'you idiot' }, token)).status, 422);

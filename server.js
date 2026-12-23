@@ -8,19 +8,35 @@ const DB = process.env.DB_FILE || path.join(__dirname, 'data', 'db.jsonl');
 const users = new Map(), balls = [], preds = new Map(), chats = [], hits = new Map(), overRuns = new Map();
 let state = null;
 
-fs.mkdirSync(path.dirname(DB), { recursive: true });
-const save = (t, d) => fs.appendFileSync(DB, JSON.stringify({ t, d }) + '\n');
+const pool = process.env.DATABASE_URL ? new (require('pg').Pool)({ connectionString: process.env.DATABASE_URL }) : null;
+pool?.on('error', console.error);
+let queue = Promise.resolve(); // keeps database writes in order without delaying the feed
+function save(t, d) {
+  const row = JSON.stringify(d);
+  if (!pool) return fs.appendFileSync(DB, JSON.stringify({ t, d }) + '\n');
+  queue = queue.then(() => pool.query('INSERT INTO events (t, d) VALUES ($1, $2)', [t, row])).catch(console.error);
+}
 function addBall(b) {
   balls.push(b); state = G.apply(state, b);
   if (state.overComplete) overRuns.set(`${b.game}:${b.innings}:${b.over}`, state.overRuns);
 }
-if (fs.existsSync(DB)) for (const line of fs.readFileSync(DB, 'utf8').split('\n').filter(Boolean)) {
-  const { t, d } = JSON.parse(line);
+function load({ t, d }) {
   if (t === 'user') users.set(d.email, d);
-  if (t === 'ball') addBall(d);
+  if (t === 'ball' && d.seq === balls.length + 1) addBall(d);
   if (t === 'commentary' && balls[d.seq - 1]) balls[d.seq - 1].commentary = d.text;
   if (t === 'pred') preds.set(d.key, d);
   if (t === 'chat') chats.push(d);
+}
+async function init() {
+  if (pool) {
+    await pool.query('CREATE TABLE IF NOT EXISTS events (id BIGSERIAL PRIMARY KEY, t TEXT NOT NULL, d JSONB NOT NULL)');
+    (await pool.query('SELECT t, d FROM events ORDER BY id')).rows.forEach(load);
+  } else {
+    fs.mkdirSync(path.dirname(DB), { recursive: true });
+    if (fs.existsSync(DB)) fs.readFileSync(DB, 'utf8').split('\n').filter(Boolean).forEach(l => load(JSON.parse(l)));
+  }
+  const { ADMIN_EMAIL, ADMIN_PASSWORD } = process.env;
+  if (ADMIN_EMAIL && ADMIN_PASSWORD && !users.has(ADMIN_EMAIL)) createUser(ADMIN_EMAIL, ADMIN_PASSWORD, 'Admin', 'admin');
 }
 
 const hash = (pw, salt) => crypto.scryptSync(pw, salt, 32).toString('hex');
@@ -30,8 +46,6 @@ function createUser(email, password, name, role) {
   const u = { id: crypto.randomUUID(), email, name, role, salt, pass: hash(password, salt) };
   users.set(email, u); save('user', u); return u;
 }
-const { ADMIN_EMAIL, ADMIN_PASSWORD } = process.env;
-if (ADMIN_EMAIL && ADMIN_PASSWORD && !users.has(ADMIN_EMAIL)) createUser(ADMIN_EMAIL, ADMIN_PASSWORD, 'Admin', 'admin');
 const session = u => {
   const body = Buffer.from(JSON.stringify({ e: u.email, x: Date.now() + 864e5 })).toString('base64url');
   return { token: `${body}.${sign(body)}`, user: { id: u.id, email: u.email, name: u.name, role: u.role } };
@@ -51,33 +65,24 @@ const readBody = req => new Promise((ok, no) => {
 });
 const broadcast = msg => { const s = JSON.stringify(msg); for (const c of wss.clients) if (c.readyState === 1) c.send(s); };
 
-let writing = false;
 function bowl() {
   const b = { type: 'ball', seq: balls.length + 1, ...G.nextBall(state), at: Date.now() };
   b.commentary = ai.template(b);
   addBall(b);
   b.score = G.summary(state);
   save('ball', b); broadcast(b);
-  if (!writing) { // AI upgrade runs after the ball has gone out; never blocks the feed
-    writing = true;
-    ai.commentary(b).then(text => {
-      if (!text) return;
-      b.commentary = text; save('commentary', { seq: b.seq, text });
-      broadcast({ type: 'commentary', seq: b.seq, text });
-    }).finally(() => writing = false);
-  }
+  ai.commentary(b).then(text => { // every ball; runs after the ball has gone out
+    if (!text) return;
+    b.commentary = text; save('commentary', { seq: b.seq, text });
+    broadcast({ type: 'commentary', seq: b.seq, text });
+  }).catch(console.error);
   return b;
 }
 
 function predict(u, { innings, over, bucket }) {
   if (![1, 2].includes(innings) || !Number.isInteger(over) || over < 1 || over > 20 || !G.BUCKETS.includes(bucket)) fail(400, 'Invalid prediction');
-  let game = state?.game || 1;
-  const newGame = state?.done && state.innings === 2;
-  if (newGame) game++;
-  else if (state) {
-    const last = balls.at(-1);
-    if ((innings - 1) * 20 + over <= (last.innings - 1) * 20 + last.over) fail(409, 'That over is locked');
-  }
+  const n = G.nextOver(state), game = n.game;
+  if (innings !== n.innings || over !== n.over) fail(409, `Only innings ${n.innings}, over ${n.over} is open`);
   const key = `${game}:${innings}:${over}:${u.id}`;
   if (preds.has(key)) fail(409, 'You already predicted this over');
   const p = { key, game, innings, over, bucket, userId: u.id, name: u.name };
@@ -154,5 +159,7 @@ wss.on('connection', (ws, req) => {
   // Synchronous replay: no live ball can slip in between these sends.
   if (q.has('since')) for (const b of balls.slice(Math.max(0, +q.get('since') || 0))) ws.send(JSON.stringify(b));
 });
-server.listen(process.env.PORT || 3000, () => console.log(`Krikbuzz Live on http://localhost:${server.address().port}`));
-setInterval(bowl, Math.min(+process.env.BALL_MS || 2500, 3000));
+init().then(() => {
+  server.listen(process.env.PORT || 3000, () => console.log(`Krikbuzz Live on http://localhost:${server.address().port}`));
+  setInterval(bowl, Math.min(+process.env.BALL_MS || 2500, 3000));
+}).catch(e => { console.error(e); process.exit(1); });

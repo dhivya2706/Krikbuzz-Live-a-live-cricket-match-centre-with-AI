@@ -10,7 +10,7 @@
 
 ## Design
 - `server.js`: REST API, auth, WebSocket hub, predictions, chat. `src/game.js`: scoring and simulator. `src/ai.js`: LLM features.
-- Storage: append-only `data/db.jsonl`, replayed on start. Delete `data/` to reset.
+- Storage: Postgres when `DATABASE_URL` is set (event table, replayed on start), otherwise `data/db.jsonl`.
 - Over numbers are 1-based. Admin account comes from `.env`; signups are always fans.
 
 ## Walkthrough answers
@@ -19,4 +19,4 @@
 - **At 100,000 fans:** the single process breaks first (fan-out CPU, socket memory). Fix: several WebSocket instances with Redis pub/sub, one simulator, a real database, and batched chat.
 
 ## Not included yet
-Redis scaling (G1), innings summary (G2), bonus features, Postgres/MongoDB, and deployment. The evaluation needs a live link: deploy to Render or Railway with a persistent disk for `data/`.
+Redis scaling (G1), innings summary (G2), bonus features, MongoDB.
